@@ -5,10 +5,14 @@
 // twist (3^7), flip (2^11) and slice (C(12,4)); phase 2 solves inside G1 with the coordinates
 // corner permutation (8!), UD-edge permutation (8!) and slice-edge permutation (4!). Both
 // phases are IDA* driven by pruning tables that are built at startup by breadth-first search
-// (nothing is shipped as data: the tables live only in memory). The solver then keeps
-// enumerating phase-1 solutions and re-solving phase 2, keeping the shortest total, until a
-// fixed node budget runs out — the budget is counted in search nodes, never in time, so two
-// runs of the program produce byte-identical answers.
+// (nothing is shipped as data: the tables live only in memory). Phase-1 solutions are
+// processed the moment the search reaches them, phase-2 results are memoized per search, and
+// every finished solution is passed through a reducer that merges same-face neighbours and
+// commutes same-axis turns to expose further merges (both rewrites preserve the exact cubie
+// effect). Each cube is attacked from six orientations (every face in the U role) and from
+// the inverse cube, with later searches capped by the best solution found so far: they only
+// hunt for something strictly shorter. All budgets are counted in search nodes, never in
+// time, so two runs of the program produce byte-identical answers.
 //
 // The cube's notation (facelet order, corner/edge numbering, move numbering) follows the
 // competition's subject definition: faces U R F D L B, corners URF UFL ULB UBR DFR DLF DBL
@@ -406,30 +410,48 @@ function dfs2(corn: number, ud: number, sp: number, depth: number, prev: number)
   return false;
 }
 
+let p2memo = new Map<number, number>();
+let p2cut = false;
+
 /** Shortest phase-2 solution of length <= maxDepth, or null. */
 function solvePhase2(corn: number, ud: number, sp: number, maxDepth: number): number[] | null {
+  p2cut = false;
   const lb = Math.max(prunCP[sp * N_CORN + corn], prunUE[sp * N_UDEDGE + ud]);
   for (let d = lb; d <= maxDepth; d++) {
     path2.length = 0;
     if (dfs2(corn, ud, sp, d, -1)) return path2.slice();
-    if (nodes > nodeLimit) return null;
+    if (nodes > nodeLimit) { p2cut = true; return null; }
   }
   return null;
 }
 
+/** Phase 2 via the memo: optimal lengths and completed failures are reused. */
+function solvePhase2Memo(corn: number, ud: number, sp: number, cap: number): number[] | null {
+  const key = (corn * N_UDEDGE + ud) * N_SLICEP + sp;
+  const memo = p2memo.get(key);
+  if (memo !== undefined) {
+    if (memo >= 0) {
+      if (memo > cap) return null;
+      return solvePhase2(corn, ud, sp, memo);
+    }
+    if (-memo - 1 >= cap) return null;
+  }
+  const sol2 = solvePhase2(corn, ud, sp, cap);
+  if (sol2 !== null) p2memo.set(key, sol2.length);
+  else if (!p2cut) p2memo.set(key, -(cap + 1));
+  return sol2;
+}
+
 function onPhase1Solution(): void {
   const used = path1.length;
-  if (best !== null && used >= bestLen) return;
+  if (used >= bestLen) return;
   const c2 = applyMoves(origin, path1);
   const corn = getCornPerm(c2), ud = getUdEdgePerm(c2), sp = getSlicePerm(c2);
   const lb2 = Math.max(prunCP[sp * N_CORN + corn], prunUE[sp * N_UDEDGE + ud]);
-  if (best !== null && used + lb2 >= bestLen) return;
-  const cap = best === null ? 24 : bestLen - used - 1;
-  const sol2 = solvePhase2(corn, ud, sp, cap);
-  if (sol2 !== null) {
-    best = path1.concat(sol2);
-    bestLen = best.length;
-  }
+  if (used + lb2 >= bestLen) return;
+  const cap = bestLen === Infinity ? 24 : bestLen - used - 1;
+  const sol2 = solvePhase2Memo(corn, ud, sp, cap);
+  if (sol2 !== null) setBest(path1.concat(sol2));
 }
 
 function dfs1(twist: number, flip: number, slice: number, depth: number, prev: number): void {
@@ -457,7 +479,7 @@ function dfs1First(twist: number, flip: number, slice: number, depth: number, pr
   if (twist === 0 && flip === 0 && slice === SLICE_HOME) {
     const c2 = applyMoves(origin, path1);
     const sol2 = solvePhase2(getCornPerm(c2), getUdEdgePerm(c2), getSlicePerm(c2), 28);
-    if (sol2 !== null) { best = path1.concat(sol2); bestLen = best.length; return true; }
+    if (sol2 !== null) { setBest(path1.concat(sol2)); return true; }
     return false;
   }
   if (depth === 0) return false;
@@ -472,6 +494,49 @@ function dfs1First(twist: number, flip: number, slice: number, depth: number, pr
   return false;
 }
 
+const AXIS_OF_FACE = [0, 1, 2, 0, 1, 2]; // U,D -> 0; R,L -> 1; F,B -> 2
+
+export function reduceSolution(moves: number[]): number[] {
+  const mv = moves.slice();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (let i = 0; i + 1 < mv.length; i++) {
+      const a = mv[i], b = mv[i + 1];
+      if (((a / 3) | 0) === ((b / 3) | 0)) {
+        const sum = ((a % 3) + 1) + ((b % 3) + 1);
+        const q = sum % 4;
+        if (q === 0) mv.splice(i, 2);
+        else mv.splice(i, 2, ((a / 3) | 0) * 3 + (q - 1));
+        changed = true;
+        break;
+      }
+    }
+    if (changed) continue;
+    for (let i = 0; i + 1 < mv.length; i++) {
+      const a = mv[i], b = mv[i + 1];
+      const fa = (a / 3) | 0, fb = (b / 3) | 0;
+      if (fa === fb || AXIS_OF_FACE[fa] !== AXIS_OF_FACE[fb]) continue;
+      const leftFace = i > 0 ? ((mv[i - 1] / 3) | 0) : -1;
+      const rightFace = i + 2 < mv.length ? ((mv[i + 2] / 3) | 0) : -1;
+      if (leftFace === fb || rightFace === fa) {
+        mv[i] = b; mv[i + 1] = a;
+        changed = true;
+        break;
+      }
+    }
+  }
+  return mv;
+}
+
+function setBest(sol: number[]): void {
+  const red = reduceSolution(sol);
+  if (best === null || red.length < bestLen) {
+    best = red;
+    bestLen = red.length;
+  }
+}
+
 /** The inverse cube state: solving it and inverting the answer solves the original. */
 export function invertCubie(c: Cubie): Cubie {
   const out = solvedCubie();
@@ -481,25 +546,26 @@ export function invertCubie(c: Cubie): Cubie {
 }
 const invMove = (m: number): number => ((m / 3) | 0) * 3 + [2, 1, 0][m % 3];
 
-/** Best solution found for one cube within the node budget, or null. */
-function searchBest(cube: Cubie, budget: number): number[] | null {
+/** Best solution found for one cube within the node budget, or null.
+ * capLen: only solutions strictly shorter than capLen count (Infinity = any). */
+export function searchBest(cube: Cubie, budget: number, capLen: number): number[] | null {
   buildTables();
   if (isSolved(cube)) return [];
   origin = cube;
   best = null;
-  bestLen = 0;
+  bestLen = capLen;
+  p2memo = new Map<number, number>();
   nodes = 0;
-  nodeLimit = (budget * 3 / 4) | 0; // reserve a quarter of the budget for the fallback below
+  nodeLimit = budget - Math.min(2_000_000, (budget / 8) | 0); // small fallback reserve
   const t0 = getTwist(cube), f0 = getFlip(cube), s0 = getSlice(cube);
   const lb1 = Math.max(prunTS[s0 * N_TWIST + t0], prunFS[s0 * N_FLIP + f0], prunTF[f0 * N_TWIST + t0]);
   for (let d1 = lb1; d1 <= 14; d1++) {
-    if (best !== null && d1 >= bestLen) break;
+    if (d1 >= bestLen) break;
     path1.length = 0;
     dfs1(t0, f0, s0, d1, -1);
     if (nodes > nodeLimit) break;
   }
-  if (best === null) {
-    // Safety net: a plain first-solution search using the reserved quarter.
+  if (best === null && capLen === Infinity) {
     nodeLimit = budget;
     for (let d1 = lb1; d1 <= 16 && best === null; d1++) {
       path1.length = 0;
@@ -509,18 +575,13 @@ function searchBest(cube: Cubie, budget: number): number[] | null {
   return best;
 }
 
-/**
- * Solve one cube within the given node budget. Deterministic: the budget and
- * every iteration order are fixed, so the answer never depends on timing.
- * Half the budget searches the cube itself, half its inverse (inverting the
- * inverse's answer back); the shorter of the two wins.
- */
+/** Solve one oriented cube (it and its inverse, second capped by the first). */
 export function solveCube(cube: Cubie, budget: number): number[] {
   buildTables();
   if (isSolved(cube)) return [];
   const half = Math.max(1, (budget / 2) | 0);
-  const a = searchBest(cube, half);
-  const bRaw = searchBest(invertCubie(cube), budget - half);
+  const a = searchBest(cube, half, Infinity);
+  const bRaw = searchBest(invertCubie(cube), budget - half, a === null ? Infinity : a.length);
   const b = bRaw === null ? null : bRaw.slice().reverse().map(invMove);
   if (a !== null && b !== null) return b.length < a.length ? b : a;
   return a ?? b ?? [];
@@ -569,11 +630,14 @@ export function rotateFacelets(s: string, r: Rotation): string {
 const ROTATIONS: (Rotation | null)[] = [null, makeRotation(0, 1), makeRotation(0, 3), makeRotation(2, 3), makeRotation(2, 1), makeRotation(0, 2)];
 
 /**
- * Solve from a facelet string, splitting the node budget over the six
- * orientations (each face taking the U role in turn); each orientation also splits its
- * share between the cube and its inverse inside solveCube. Shortest wins.
+ * Solve from a facelet string: the budget is split evenly over the six
+ * orientations; each orientation searches its cube then its inverse, and
+ * every search after the first is capped by the global incumbent, so later
+ * directions only hunt for strictly shorter solutions. initialCap caps the
+ * whole search from the start (used by the second pass in main.ts, which
+ * only wants cubes beaten, not re-solved).
  */
-export function solveFacelets(text: string, budget: number): number[] {
+export function solveFacelets(text: string, budget: number, initialCap: number = Infinity): number[] {
   buildTables();
   const base = fromFacelets(text);
   if (base === null) return [];
@@ -581,20 +645,33 @@ export function solveFacelets(text: string, budget: number): number[] {
   const share = Math.max(1, (budget / ROTATIONS.length) | 0);
   let bestSol: number[] | null = null;
   for (const r of ROTATIONS) {
-    // Deterministic early exit: once a solution of <= 17 moves is in hand,
-    // skip the remaining orientations (their share goes unused). The decision
-    // depends only on solution lengths, never on time, so runs stay identical.
-    if (bestSol !== null && bestSol.length <= 17) break;
+    if (bestSol !== null && bestSol.length <= 15) break;
     let sol: number[] | null = null;
+    const capNow = bestSol === null ? initialCap : bestSol.length;
     if (r === null) {
-      sol = solveCube(base, share);
+      sol = solveCubeCapped(base, share, capNow);
     } else {
       const rotated = fromFacelets(rotateFacelets(text, r));
       if (rotated === null) continue;
-      const raw = solveCube(rotated, share);
-      sol = raw.map((m) => r.invFaceMap[(m / 3) | 0] * 3 + (m % 3));
+      const raw = solveCubeCapped(rotated, share, capNow);
+      sol = raw === null ? null : raw.map((m) => r.invFaceMap[(m / 3) | 0] * 3 + (m % 3));
     }
-    if (sol !== null && (bestSol === null || sol.length < bestSol.length)) bestSol = sol;
+    if (sol !== null) {
+      const red = reduceSolution(sol);
+      if (bestSol === null || red.length < bestSol.length) bestSol = red;
+    }
   }
   return bestSol === null ? [] : bestSol;
+}
+
+/** solveCube with an incumbent cap shared by both halves. */
+function solveCubeCapped(cube: Cubie, budget: number, capLen: number): number[] | null {
+  if (isSolved(cube)) return [];
+  const half = Math.max(1, (budget / 2) | 0);
+  const a = searchBest(cube, half, capLen);
+  const capB = a === null ? capLen : a.length;
+  const bRaw = searchBest(invertCubie(cube), budget - half, capB);
+  const b = bRaw === null ? null : bRaw.slice().reverse().map(invMove);
+  if (a !== null && b !== null) return b.length < a.length ? b : a;
+  return a ?? b;
 }
