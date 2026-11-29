@@ -2,18 +2,19 @@
 //
 // Pass 1 gives every cube a moderate pooled scan. Pass 2 spends one shared
 // node pool in round-robin visits over the cubes still above the target
-// length: each visit deep-scans a single direction (rotating per cube) with
-// a large per-direction cap, capped by the cube's incumbent and stopping
-// at the target. A final sweep repeats the visits against a tighter
-// target while pool remains. All budgets are node counts and every order
+// length, worst cubes first: the first sweep deep-scans cubes of 18+ moves
+// at a 36M per-direction cap against a target of 16; later sweeps mop up
+// (17-move cubes at a cheaper cap, then a deeper 48M sweep against a
+// target of 15, then anything still above 15). A per-cube ledger records
+// every direction already scanned, so no sweep ever re-scans a direction
+// an earlier sweep covered. All budgets are node counts and every order
 // is fixed, so the run is deterministic and byte-identical across runs.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { moveName, solveDirection, solveFacelets } from './solver.ts';
 
 const PASS1_BUDGET_PER_CUBE = 12_000_000;
-const PASS2_POOL = 820_000_000;
-const DIR_CAP = 36_000_000;
+const PASS2_POOL = 850_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -27,10 +28,21 @@ for (const id of ids) {
 }
 
 let pool = PASS2_POOL;
-/** Round-robin deep direction scans over cubes longer than target. */
-function sweep(target: number): void {
+const scanned = new Map<string, Set<number>>();
+for (const id of ids) scanned.set(id, new Set<number>());
+
+/**
+ * Round-robin deep direction scans over the cubes whose length is in
+ * [minLen, maxLen] and above target: one fresh direction per visit at the
+ * given per-direction cap, capped by the cube's incumbent, stopping at
+ * the target. Cubes are served worst-first.
+ */
+function sweep(minLen: number, maxLen: number, dirCap: number, target: number): void {
   const order = ids
-    .filter((id) => (solutions.get(id) as number[]).length > target)
+    .filter((id) => {
+      const len = (solutions.get(id) as number[]).length;
+      return len >= minLen && len <= maxLen && len > target;
+    })
     .sort((a, b) => (solutions.get(b) as number[]).length - (solutions.get(a) as number[]).length || (a < b ? -1 : 1));
   const offset = new Map<string, number>();
   const visits = new Map<string, number>();
@@ -41,20 +53,25 @@ function sweep(target: number): void {
     for (const id of order) {
       if (pool <= 0) break;
       const current = solutions.get(id) as number[];
-      if (current.length <= target) continue;
+      if (current.length <= target || current.length < minLen || current.length > maxLen) continue;
+      const seen = scanned.get(id) as Set<number>;
+      if (seen.size >= 12) continue;
       const v = visits.get(id) as number;
-      if (v >= 12) continue;
+      let di = ((offset.get(id) as number) + v) % 12;
+      while (seen.has(di)) di = (di + 1) % 12;
       visits.set(id, v + 1);
+      seen.add(di);
       active = true;
-      const di = ((offset.get(id) as number) + v) % 12;
-      const res = solveDirection(texts.get(id) as string, di, Math.min(DIR_CAP, pool), current.length, target);
+      const res = solveDirection(texts.get(id) as string, di, Math.min(dirCap, pool), current.length, target);
       pool -= res.used;
       if (res.sol !== null && res.sol.length > 0 && res.sol.length < current.length) solutions.set(id, res.sol);
     }
   }
 }
-sweep(16);
-if (pool > 0) sweep(15);
+sweep(18, Infinity, 36_000_000, 16);
+if (pool > 0) sweep(17, 17, 20_000_000, 16);
+if (pool > 0) sweep(18, Infinity, 48_000_000, 15);
+if (pool > 0) sweep(16, Infinity, 30_000_000, 15);
 
 for (const id of ids) {
   const moves = solutions.get(id) as number[];
