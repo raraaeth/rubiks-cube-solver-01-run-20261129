@@ -581,6 +581,10 @@ export function solveFacelets(text: string, budget: number): number[] {
   const share = Math.max(1, (budget / ROTATIONS.length) | 0);
   let bestSol: number[] | null = null;
   for (const r of ROTATIONS) {
+    // Deterministic early exit: once a solution of <= 17 moves is in hand,
+    // skip the remaining orientations (their share goes unused). The decision
+    // depends only on solution lengths, never on time, so runs stay identical.
+    if (bestSol !== null && bestSol.length <= 17) break;
     let sol: number[] | null = null;
     if (r === null) {
       sol = solveCube(base, share);

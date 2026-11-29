@@ -10,9 +10,12 @@ import { join } from 'node:path';
 import { moveName, solveFacelets } from './solver.ts';
 
 // Total deterministic node budget per cube, split inside solveFacelets over
-// six orientations x (cube, inverse). Sized from local benchmarks so the
-// whole 10-cube set finishes well inside the 60 s wall budget.
-const NODE_BUDGET_PER_CUBE = 36_000_000;
+// six orientations x (cube, inverse). Re-measured with the <=17-move early
+// exit in solveFacelets: 36M scored 715,552 in 13.6 s local, 48M scored
+// 715,552 in 19.5 s local. 48M is the largest measured budget whose total
+// runtime stays under ~25 s local, well inside the 60 s wall budget, and its
+// extra nodes are headroom for harder unseen cubes.
+const NODE_BUDGET_PER_CUBE = 48_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
