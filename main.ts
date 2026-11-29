@@ -1,23 +1,19 @@
 // main.ts — entry point for the rubiks-cube-solver-01 entry.
 //
-// Reads every instance under the input directory (i001..i010, each holding a
-// cube.txt facelet string), solves each cube with the two-phase solver in
-// solver.ts, and writes the move string to <output>/<id>/solution.txt.
-//
-// The node budget is spent in two passes. Pass 1 gives every cube the same
-// moderate share. Pass 2 then splits a larger pool evenly over the cubes
-// whose pass-1 solution is still long (>= 18 moves), each re-search capped
-// by its current best so it only hunts for something strictly shorter; a
-// pass-2 result replaces the pass-1 one only when it is shorter. Every
-// share is a fixed node count and every order is fixed, so the whole run
-// is deterministic and two runs answer byte-identically.
+// Pass 1 gives every cube a moderate pooled scan. Pass 2 spends one shared
+// node pool in round-robin visits over the cubes still above the target
+// length: each visit deep-scans a single direction (rotating per cube) with
+// a large per-direction cap, capped by the cube's incumbent and stopping
+// at the target. A final sweep repeats the visits against a tighter
+// target while pool remains. All budgets are node counts and every order
+// is fixed, so the run is deterministic and byte-identical across runs.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { moveName, solveFacelets } from './solver.ts';
+import { moveName, solveDirection, solveFacelets } from './solver.ts';
 
-const PASS1_BUDGET_PER_CUBE = 24_000_000;
-const PASS2_POOL = 540_000_000;
-const PASS2_MIN_MOVES = 18;
+const PASS1_BUDGET_PER_CUBE = 12_000_000;
+const PASS2_POOL = 820_000_000;
+const DIR_CAP = 36_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
@@ -29,15 +25,37 @@ for (const id of ids) {
   texts.set(id, text);
   solutions.set(id, solveFacelets(text, PASS1_BUDGET_PER_CUBE));
 }
-const needy = ids.filter((id) => (solutions.get(id) as number[]).length >= PASS2_MIN_MOVES);
-if (needy.length > 0) {
-  const share = Math.floor(PASS2_POOL / needy.length);
-  for (const id of needy) {
-    const current = solutions.get(id) as number[];
-    const better = solveFacelets(texts.get(id) as string, share, current.length);
-    if (better.length > 0 && better.length < current.length) solutions.set(id, better);
+
+let pool = PASS2_POOL;
+/** Round-robin deep direction scans over cubes longer than target. */
+function sweep(target: number): void {
+  const order = ids
+    .filter((id) => (solutions.get(id) as number[]).length > target)
+    .sort((a, b) => (solutions.get(b) as number[]).length - (solutions.get(a) as number[]).length || (a < b ? -1 : 1));
+  const offset = new Map<string, number>();
+  const visits = new Map<string, number>();
+  order.forEach((id, i) => { offset.set(id, (i * 5) % 12); visits.set(id, 0); });
+  let active = true;
+  while (pool > 0 && active) {
+    active = false;
+    for (const id of order) {
+      if (pool <= 0) break;
+      const current = solutions.get(id) as number[];
+      if (current.length <= target) continue;
+      const v = visits.get(id) as number;
+      if (v >= 12) continue;
+      visits.set(id, v + 1);
+      active = true;
+      const di = ((offset.get(id) as number) + v) % 12;
+      const res = solveDirection(texts.get(id) as string, di, Math.min(DIR_CAP, pool), current.length, target);
+      pool -= res.used;
+      if (res.sol !== null && res.sol.length > 0 && res.sol.length < current.length) solutions.set(id, res.sol);
+    }
   }
 }
+sweep(16);
+if (pool > 0) sweep(15);
+
 for (const id of ids) {
   const moves = solutions.get(id) as number[];
   mkdirSync(join(O, id), { recursive: true });
