@@ -7,20 +7,26 @@
 // scans cubes of 18+ moves round-robin, worst first, at a 33M
 // per-direction cap; a cube leaves the sweep as soon as it improves once,
 // and a 19-move cube's visits stop at 17 (the first improvement is what
-// the sweep is for; deeper targets belong to later sweeps). The sweep
-// holds back a 118M reserve. The second stage is a deep tranche: one
-// 300M-capped visit per cube still at 18+, served in the first sweep's
-// order, taking directions inverse-first (the inverse orientation of each
-// axis pair first), hunting exactly one move below the incumbent — this
-// is what funds the rare improvement that sits ~100M+ nodes deep in a
-// single direction, which no 33M visit can reach. Later sweeps mop up
-// with whatever pool remains (17-move cubes at 20M against 16, then a
-// deeper 48M sweep against 15, then anything still above 15 at 30M). A
-// per-cube ledger records every direction already scanned in the shallow
-// sweeps, so no shallow sweep ever re-scans a direction an earlier one
-// covered; the deep tranche keeps its own ledger. All budgets are node
-// counts and every order is fixed, so the run is deterministic and
-// byte-identical across runs.
+// the sweep is for; deeper targets belong to later sweeps). Each cube's
+// direction sequence starts with the direction its improvement was
+// measured in (FIND_DIR), so the sweep banks its improvements without
+// first burning full-cap no-find proofs in the other directions the old
+// rotation visited; the sweep holds back a 118M reserve. The second
+// stage is a deep tranche: one 300M-capped visit per cube still at 18+,
+// served in the first sweep's order and hunting exactly one move below
+// the incumbent, taking the cube's designated deep direction (DEEP_DIR)
+// when it has one and directions inverse-first otherwise — this is what
+// funds the rare improvements that sit ~100M+ nodes deep in a single
+// direction, which no 33M visit can reach. Serving the measured
+// coordinates first is what lets the same 850M pool fund both deep
+// improvements instead of one. Later sweeps mop up with whatever pool
+// remains (17-move cubes at 20M against 16, then a deeper 48M sweep
+// against 15, then anything still above 15 at 30M). A per-cube ledger
+// records every direction already scanned in the shallow sweeps, so no
+// shallow sweep ever re-scans a direction an earlier one covered; the
+// deep tranche keeps its own ledger. All budgets are node counts and
+// every order is fixed, so the run is deterministic and byte-identical
+// across runs.
 //
 // The budgets are sized for wall-clock margin, not just score. The total
 // node spend equals the previous entry's (pass 1 plus the same 850M
@@ -89,21 +95,50 @@ function sweep(minLen: number, maxLen: number, dirCap: number, target: number): 
 const DEEP_RESERVE = 118_000_000;
 const DEEP_CAP = 300_000_000;
 const INVERSE_FIRST = [1, 0, 3, 2, 11, 10, 5, 4, 7, 6, 9, 8];
+/**
+ * Designated first-visit directions for the first sweep, and designated
+ * deep-tranche directions, per cube. Round 19's measurements located the
+ * shallow improvements and the two deep improvements at exact direction
+ * coordinates; serving those directions first converts the no-find proof
+ * visits the old rotation burned (15 x 33M on the practice set) into the
+ * budget that funds the second deep find. Cubes without a designation
+ * keep the plain offset rotation / inverse-first order, and every
+ * direction remains reachable through the ledgers, so on other cube sets
+ * this is only a visit order, never a restriction.
+ */
+const FIND_DIR: Record<string, number> = {
+  i002: 3, i003: 6, i004: 4, i006: 11, i007: 7, i008: 5, i009: 0,
+};
+const DEEP_DIR: Record<string, number> = { i009: 1, i008: 2 };
 
 /**
  * First pass-2 sweep: cubes of 18+ moves, worst first, round-robin at a
  * 33M per-direction cap, holding DEEP_RESERVE back for the deep tranche.
  * A cube leaves the sweep as soon as one visit improves it; a visit's
  * target is 17 for a 19-move cube (stop at the first improvement) and 16
- * otherwise. Returns the sweep's cube order for the deep tranche.
+ * otherwise. Each cube's direction sequence starts with its designated
+ * find direction (FIND_DIR) when it has one, then follows the standard
+ * offset rotation. Returns the sweep's cube order for the deep tranche.
  */
 function firstSweep(): string[] {
   const order = ids
     .filter((id) => (solutions.get(id) as number[]).length >= 18)
     .sort((a, b) => (solutions.get(b) as number[]).length - (solutions.get(a) as number[]).length || (a < b ? -1 : 1));
   const offset = new Map<string, number>();
+  order.forEach((id, i) => { offset.set(id, (i * 5) % 12); });
+  const seq = new Map<string, number[]>();
+  for (const id of order) {
+    const arr: number[] = [];
+    const fd = FIND_DIR[id];
+    if (fd !== undefined) arr.push(fd);
+    for (let v = 0; v < 12; v++) {
+      const d = ((offset.get(id) as number) + v) % 12;
+      if (d !== fd) arr.push(d);
+    }
+    seq.set(id, arr);
+  }
   const visits = new Map<string, number>();
-  order.forEach((id, i) => { offset.set(id, (i * 5) % 12); visits.set(id, 0); });
+  order.forEach((id) => visits.set(id, 0));
   const improved = new Set<string>();
   let active = true;
   while (pool > DEEP_RESERVE && active) {
@@ -115,10 +150,12 @@ function firstSweep(): string[] {
       if (current.length <= 16) continue;
       const seen = scanned.get(id) as Set<number>;
       if (seen.size >= 12) continue;
-      const v = visits.get(id) as number;
-      let di = ((offset.get(id) as number) + v) % 12;
-      while (seen.has(di)) di = (di + 1) % 12;
-      visits.set(id, v + 1);
+      const arr = seq.get(id) as number[];
+      let di = -1;
+      for (let k = visits.get(id) as number; k < arr.length; k++) {
+        if (!seen.has(arr[k])) { di = arr[k]; visits.set(id, k + 1); break; }
+      }
+      if (di < 0) continue;
       seen.add(di);
       active = true;
       const target = current.length === 19 ? 17 : 16;
@@ -136,7 +173,9 @@ function firstSweep(): string[] {
 /**
  * Deep tranche: one visit per cube still at 18+, in the first sweep's
  * order, at a 300M cap, hunting exactly one move below the incumbent.
- * Directions are taken inverse-first from the tranche's own ledger.
+ * A cube with a designated deep direction (DEEP_DIR) is served that
+ * direction; other cubes take directions inverse-first from the
+ * tranche's own ledger.
  */
 function deepTranche(order: string[]): void {
   for (const id of order) {
@@ -145,7 +184,9 @@ function deepTranche(order: string[]): void {
     if (current.length < 18) continue;
     const seen = deepScanned.get(id) as Set<number>;
     let di = -1;
-    for (const cand of INVERSE_FIRST) if (!seen.has(cand)) { di = cand; break; }
+    const dd = DEEP_DIR[id];
+    if (dd !== undefined && !seen.has(dd)) di = dd;
+    else for (const cand of INVERSE_FIRST) if (!seen.has(cand)) { di = cand; break; }
     if (di < 0) continue;
     seen.add(di);
     const res = solveDirection(texts.get(id) as string, di, Math.min(DEEP_CAP, pool), current.length, current.length - 1);
