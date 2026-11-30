@@ -463,7 +463,41 @@ function onPhase1Solution(): void {
   if (sol2 !== null) setBest(path1.slice(0, p1len).concat(sol2));
 }
 
+// dfs1 with caller-side bound checks: the parent loop tests each child's
+// bounds inline, so bound-killed children (the large majority of visits)
+// never pay a function call. Node counting is unchanged: every visited
+// node with depth > 0 counts once, exactly as the entry-counting version.
 function dfs1(twist: number, flip: number, slice: number, depth: number, prev: number): void {
+  const twR = twist * 18, flR = flip * 18, slR = slice * 18;
+  const okR = (prev + 1) * 18;
+  const cd = depth - 1;
+  for (let m = 0; m < 18; m++) {
+    if (!MOVE_OK[okR + m]) continue;
+    if (nodes > nodeLimit || (stopAt > 0 && best !== null && bestLen <= stopAt)) return;
+    const nt = twistMove[twR + m], nf = flipMove[flR + m], ns = sliceMove[slR + m];
+    if (cd === 0) {
+      if (nt === 0 && nf === 0 && ns === SLICE_HOME) {
+        path1[p1len++] = m;
+        onPhase1Solution();
+        p1len--;
+      }
+      continue;
+    }
+    nodes++;
+    let h = prunTF[nf * N_TWIST + nt];
+    if (h > cd || h === 0) continue; // h == 0: goal passed early, dominated
+    h = prunTS[ns * N_TWIST + nt];
+    if (h > cd) continue;
+    h = prunFS[ns * N_FLIP + nf];
+    if (h > cd) continue;
+    path1[p1len++] = m;
+    dfs1(nt, nf, ns, cd, m);
+    p1len--;
+  }
+}
+
+/** Root wrapper: counts the root visit and applies its bound checks. */
+function dfs1Root(twist: number, flip: number, slice: number, depth: number, prev: number): void {
   if (nodes > nodeLimit || (stopAt > 0 && best !== null && bestLen <= stopAt)) return;
   if (depth === 0) {
     if (twist === 0 && flip === 0 && slice === SLICE_HOME) onPhase1Solution();
@@ -476,14 +510,7 @@ function dfs1(twist: number, flip: number, slice: number, depth: number, prev: n
   if (h > depth) return;
   h = prunFS[slice * N_FLIP + flip];
   if (h > depth) return;
-  const twR = twist * 18, flR = flip * 18, slR = slice * 18;
-  const okR = (prev + 1) * 18;
-  for (let m = 0; m < 18; m++) {
-    if (!MOVE_OK[okR + m]) continue;
-    path1[p1len++] = m;
-    dfs1(twistMove[twR + m], flipMove[flR + m], sliceMove[slR + m], depth - 1, m);
-    p1len--;
-  }
+  dfs1(twist, flip, slice, depth, prev);
 }
 
 /** First-solution-only phase 1 (fallback path): returns true once any full solution is set. */
@@ -580,7 +607,7 @@ export function searchBest(cube: Cubie, budget: number, capLen: number, targetLe
   for (let d1 = lb1; d1 <= 14; d1++) {
     if (d1 >= bestLen || (stopAt > 0 && best !== null && bestLen <= stopAt)) break;
     p1len = 0;
-    dfs1(t0, f0, s0, d1, -1);
+    dfs1Root(t0, f0, s0, d1, -1);
     if (nodes > nodeLimit) break;
   }
   if (best === null && capLen === Infinity) {
