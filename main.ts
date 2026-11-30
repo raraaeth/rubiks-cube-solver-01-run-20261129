@@ -27,7 +27,7 @@ import { join } from 'node:path';
 import { moveName, solveDirection, solveFacelets } from './solver.ts';
 
 const PASS1_BUDGET_PER_CUBE = 12_000_000;
-const PASS2_POOL = 750_000_000;
+const PASS2_POOL = 850_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
