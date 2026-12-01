@@ -3,7 +3,7 @@
 // Pass 1 gives every cube a moderate pooled scan that stops as soon as a
 // cube is at 17 moves: pass 2 does the polishing, and the early stop saves
 // about a quarter of pass 1's nodes at identical pass-1 lengths. Pass 2
-// spends one shared node pool of 560M in three stages. The first sweep
+// spends one shared node pool of 650M in three stages. The first sweep
 // scans cubes of 18+ moves round-robin, worst first, at a 33M
 // per-direction cap; a cube leaves the sweep as soon as it improves once,
 // and a 19-move cube's visits stop at 17 (the first improvement is what
@@ -27,7 +27,7 @@
 // keeps its own ledger. All budgets are node counts and every order is
 // fixed, so the run is deterministic and byte-identical across runs.
 //
-// The pool is 560M, not the 850M of the round-20 build. That build
+// The pool is 650M, not the 850M of the round-20 build. That build
 // assembled the same practice vector but then burned a further 311M
 // nodes of mop-up that twenty rounds of probing had already shown finds
 // nothing reachable, and its grader run timed out on the second
@@ -35,14 +35,18 @@
 // predict grader wall. This build therefore cuts total work hard. The
 // sweep plus the deep tranche alone assemble the full practice vector
 // (154M + 384M of pool), the mop-up tail shrinks to whatever is left
-// (~21M on the practice set), and on any cube set the total spend is
-// hard-bounded at pass 1 plus 560M.
+// (~111M on the practice set), and on any cube set the total spend is
+// hard-bounded at pass 1 plus 650M. Round 22 raised the pool from
+// 560M to 650M on a four-fresh-set sweep (+1,424 mean expected final
+// score; practice total 739,223,013 nodes; worst-case fresh spend
+// ~756M nodes), inside the wall envelope the 560M build graded in
+// at 73,002 ms.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { moveName, solveDirection, solveFacelets } from './solver.ts';
 
 const PASS1_BUDGET_PER_CUBE = 12_000_000;
-const PASS2_POOL = 560_000_000;
+const PASS2_POOL = 650_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
