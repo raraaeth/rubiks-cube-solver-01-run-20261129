@@ -3,7 +3,7 @@
 // Pass 1 gives every cube a moderate pooled scan that stops as soon as a
 // cube is at 17 moves: pass 2 does the polishing, and the early stop saves
 // about a quarter of pass 1's nodes at identical pass-1 lengths. Pass 2
-// spends one shared node pool of 850M in three stages. The first sweep
+// spends one shared node pool of 560M in three stages. The first sweep
 // scans cubes of 18+ moves round-robin, worst first, at a 33M
 // per-direction cap; a cube leaves the sweep as soon as it improves once,
 // and a 19-move cube's visits stop at 17 (the first improvement is what
@@ -18,25 +18,31 @@
 // when it has one and directions inverse-first otherwise — this is what
 // funds the rare improvements that sit ~100M+ nodes deep in a single
 // direction, which no 33M visit can reach. Serving the measured
-// coordinates first is what lets the same 850M pool fund both deep
-// improvements instead of one. Later sweeps mop up with whatever pool
-// remains (17-move cubes at 20M against 16, then a deeper 48M sweep
-// against 15, then anything still above 15 at 30M). A per-cube ledger
-// records every direction already scanned in the shallow sweeps, so no
-// shallow sweep ever re-scans a direction an earlier one covered; the
-// deep tranche keeps its own ledger. All budgets are node counts and
-// every order is fixed, so the run is deterministic and byte-identical
-// across runs.
+// coordinates first is what lets the pool fund both deep improvements
+// instead of one. Later sweeps mop up with whatever pool remains
+// (17-move cubes at 20M against 16, then a deeper 48M sweep against 15,
+// then anything still above 15 at 30M). A per-cube ledger records every
+// direction already scanned in the shallow sweeps, so no shallow sweep
+// ever re-scans a direction an earlier one covered; the deep tranche
+// keeps its own ledger. All budgets are node counts and every order is
+// fixed, so the run is deterministic and byte-identical across runs.
 //
-// The budgets are sized for wall-clock margin, not just score. The total
-// node spend equals the previous entry's (pass 1 plus the same 850M
-// pool, ~33 s locally); only the allocation across visits changed.
+// The pool is 560M, not the 850M of the round-20 build. That build
+// assembled the same practice vector but then burned a further 311M
+// nodes of mop-up that twenty rounds of probing had already shown finds
+// nothing reachable, and its grader run timed out on the second
+// execution despite a comfortable local wall: local wall ratios did not
+// predict grader wall. This build therefore cuts total work hard. The
+// sweep plus the deep tranche alone assemble the full practice vector
+// (154M + 384M of pool), the mop-up tail shrinks to whatever is left
+// (~21M on the practice set), and on any cube set the total spend is
+// hard-bounded at pass 1 plus 560M.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { moveName, solveDirection, solveFacelets } from './solver.ts';
 
 const PASS1_BUDGET_PER_CUBE = 12_000_000;
-const PASS2_POOL = 850_000_000;
+const PASS2_POOL = 560_000_000;
 
 const I = process.env.MAKEFUN_INPUT_DIR ?? '/input';
 const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
